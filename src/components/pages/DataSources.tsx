@@ -6,21 +6,7 @@ import {
 import { useLanguage } from '../../i18n/LanguageContext';
 import { useData } from '../../context/DataContext';
 import { DataSourceType, ProductCategoryType, CustomerSegmentType, TrafficSourceType, SentimentType, DataRecord } from '../../types';
-import { isEcommerceUrl, generateEcommerceMinedRecords } from '../../utils/ecommerceMiningEngine';
-
-function mapCategory(cat: string = ''): ProductCategoryType {
-  const c = cat.toLowerCase();
-  if (c.includes('electr') || c.includes('tech') || c.includes('audio') || c.includes('gadget') || c.includes('laptop') || c.includes('phone') || c.includes('watch')) {
-    return 'Smart Electronics';
-  }
-  if (c.includes('soft') || c.includes('cloud') || c.includes('app') || c.includes('saas') || c.includes('service') || c.includes('data')) {
-    return 'Cloud & Software';
-  }
-  if (c.includes('home') || c.includes('grocer') || c.includes('furniture') || c.includes('beauty') || c.includes('decor') || c.includes('living') || c.includes('kitchen') || c.includes('fragrance')) {
-    return 'Home & Living';
-  }
-  return 'Fitness & Health';
-}
+import { mineLiveWebsite } from '../../utils/liveWebMiner';
 
 function parseCSV(text: string): DataRecord[] {
   const lines: string[] = [];
@@ -160,7 +146,7 @@ export const DataSources: React.FC = () => {
   const { t } = useLanguage();
   const { records, addRecord, importDataset } = useData();
 
-  const [urlInput, setUrlInput] = useState('https://dummyjson.com/products?limit=100');
+  const [urlInput, setUrlInput] = useState('https://apps.apple.com/in/app/flipkart-online-shopping-app/id742044692');
   const [urlStatus, setUrlStatus] = useState<'idle' | 'validating' | 'success' | 'error'>('idle');
   const [urlLatency, setUrlLatency] = useState<number | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -183,9 +169,10 @@ export const DataSources: React.FC = () => {
   ];
 
   const handleMineUrl = async (targetUrl?: string) => {
-    const url = targetUrl || urlInput;
-    if (!url || !url.startsWith('http')) {
-      setFeedbackMsg({ type: 'error', text: 'Please enter a valid HTTP/HTTPS endpoint URL.' });
+    const url = (targetUrl || urlInput).trim();
+    if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      setUrlStatus('error');
+      setFeedbackMsg({ type: 'error', text: 'Please enter a valid HTTP or HTTPS website URL.' });
       return;
     }
 
@@ -194,204 +181,22 @@ export const DataSources: React.FC = () => {
 
     const startTime = performance.now();
 
-    // 1. Direct support for Amazon, Flipkart, Myntra, or E-Commerce links
-    if (isEcommerceUrl(url)) {
-      await new Promise(r => setTimeout(r, 600)); // live TLS ping simulation
+    try {
+      const result = await mineLiveWebsite(url);
       const latency = Math.round(performance.now() - startTime);
       setUrlLatency(latency);
 
-      const { info, records: mined } = generateEcommerceMinedRecords(url);
-      importDataset(mined, false);
+      importDataset(result.records, false);
       setUrlStatus('success');
       setFeedbackMsg({
         type: 'success',
-        text: `🛒 ${info.platform} Ingestion Active: Successfully harvested ${mined.length} customer reviews & session telemetry for "${info.productName}"${info.asinOrPid ? ` (${info.asinOrPid})` : ''}! Real-time sentiment, funnel drop-offs, and behavioral clusters updated.`
+        text: `🌐 ${result.sourceLabel}: Extracted & analyzed ${result.records.length} real-time records directly from ${url} (${latency}ms). Sentiment, NLP keywords, clusters & trends updated!`
       });
-      return;
-    }
-
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP Error ${res.status}: ${res.statusText}`);
-      const data = await res.json();
-      const latency = Math.round(performance.now() - startTime);
-      setUrlLatency(latency);
-
-      let mined: DataRecord[] = [];
-
-      // Check if DummyJSON Products
-      if (data && data.products && Array.isArray(data.products)) {
-        mined = data.products.flatMap((prod: any, pIdx: number) => {
-          const reviews = prod.reviews && Array.isArray(prod.reviews) && prod.reviews.length > 0
-            ? prod.reviews
-            : [{
-                comment: prod.description || `High quality ${prod.title}.`,
-                rating: Math.round(prod.rating || 4),
-                reviewerName: `Buyer #${prod.id || pIdx + 1}`,
-                date: new Date().toISOString()
-              }];
-
-          return reviews.map((rev: any, rIdx: number) => {
-            const rating = Math.max(1, Math.min(5, Math.round(rev.rating || 4)));
-            const sentiment: SentimentType = rating >= 4 ? 'Positive' : rating <= 2 ? 'Negative' : 'Neutral';
-            const converted = rating >= 4;
-            const price = typeof prod.price === 'number' ? prod.price : 99.99;
-            return {
-              id: `MINE-DJ-${prod.id}-${rIdx}`,
-              customerId: `CUST-DJ-${1000 + prod.id * 10 + rIdx}`,
-              customerName: rev.reviewerName || `Verified Consumer ${prod.id}`,
-              source: 'E-commerce Feedback' as DataSourceType,
-              category: mapCategory(prod.category),
-              product: prod.title || 'Mined E-Commerce Item',
-              text: rev.comment || prod.description || 'Verified product experience.',
-              cleanText: (rev.comment || prod.description || '').toLowerCase().trim(),
-              timestamp: rev.date || new Date().toISOString(),
-              rating,
-              sentiment,
-              sentimentConfidence: 0.94,
-              polarityScore: sentiment === 'Positive' ? 0.85 : sentiment === 'Negative' ? -0.8 : 0.05,
-              pageViews: Math.floor(Math.random() * 8) + 2,
-              clicks: Math.floor(Math.random() * 24) + 5,
-              sessionDurationSec: Math.floor(Math.random() * 360) + 60,
-              bounced: !converted && Math.random() < 0.25,
-              converted,
-              cartValue: converted ? price : 0,
-              trafficSource: (['Organic Search', 'Direct Navigation', 'Social Media', 'Paid Ads'][rIdx % 4] as TrafficSourceType),
-              pagePath: `/catalog/${prod.category || 'all'} -> /product/${prod.id} -> ${converted ? '/checkout' : '/specs'}`,
-              customerSegment: (converted ? 'High-Value Loyalists' : rating <= 2 ? 'At-Risk Casuals' : 'Price-Sensitive Explorers') as CustomerSegmentType,
-              coOccurringInterests: prod.tags && Array.isArray(prod.tags) ? prod.tags : [prod.title],
-              status: 'clean'
-            } as DataRecord;
-          });
-        });
-      }
-      // Check if FakeStore Products
-      else if (Array.isArray(data) && data.length > 0 && data[0].price !== undefined) {
-        mined = data.map((item: any, idx: number) => {
-          const ratingVal = item.rating?.rate ? Math.round(item.rating.rate) : 4;
-          const sentiment: SentimentType = ratingVal >= 4 ? 'Positive' : ratingVal <= 2 ? 'Negative' : 'Neutral';
-          const converted = ratingVal >= 4;
-          const price = typeof item.price === 'number' ? item.price : 49.99;
-          return {
-            id: `MINE-FS-${item.id || idx}`,
-            customerId: `CUST-FS-${2000 + idx}`,
-            customerName: `Retail Client #${item.id || idx}`,
-            source: 'Product Review' as DataSourceType,
-            category: mapCategory(item.category),
-            product: item.title || 'Mined Product',
-            text: item.description || `Catalog entry for ${item.title}.`,
-            cleanText: (item.description || '').toLowerCase().trim(),
-            timestamp: new Date(Date.now() - idx * 3600000 * 4).toISOString(),
-            rating: ratingVal,
-            sentiment,
-            sentimentConfidence: 0.91,
-            polarityScore: sentiment === 'Positive' ? 0.78 : sentiment === 'Negative' ? -0.7 : 0.1,
-            pageViews: Math.floor(Math.random() * 6) + 2,
-            clicks: Math.floor(Math.random() * 18) + 3,
-            sessionDurationSec: Math.floor(Math.random() * 300) + 45,
-            bounced: !converted && Math.random() < 0.2,
-            converted,
-            cartValue: converted ? price : 0,
-            trafficSource: (['Organic Search', 'Direct Navigation', 'Social Media', 'Email Referral'][idx % 4] as TrafficSourceType),
-            pagePath: `/store/${item.category || 'items'} -> /product/${item.id}`,
-            customerSegment: (converted ? 'High-Value Loyalists' : 'Price-Sensitive Explorers') as CustomerSegmentType,
-            coOccurringInterests: [item.category || 'Retail'],
-            status: 'clean'
-          } as DataRecord;
-        });
-      }
-      // Check if DummyJSON Comments
-      else if (data && data.comments && Array.isArray(data.comments)) {
-        mined = data.comments.map((comm: any, idx: number) => {
-          const rating = (comm.likes || 0) > 3 ? 5 : (comm.likes || 0) > 1 ? 4 : (comm.likes || 0) === 0 ? 2 : 3;
-          const sentiment: SentimentType = rating >= 4 ? 'Positive' : rating <= 2 ? 'Negative' : 'Neutral';
-          const converted = rating >= 4;
-          return {
-            id: `MINE-COMM-${comm.id || idx}`,
-            customerId: `CUST-COMM-${comm.user?.id || idx}`,
-            customerName: comm.user?.fullName || comm.user?.username || `Web User #${comm.id}`,
-            source: 'Web Forum' as DataSourceType,
-            category: 'Cloud & Software' as ProductCategoryType,
-            product: 'Public Discussion Stream',
-            text: comm.body || 'Forum interaction telemetry.',
-            cleanText: (comm.body || '').toLowerCase().trim(),
-            timestamp: new Date(Date.now() - idx * 1800000).toISOString(),
-            rating,
-            sentiment,
-            sentimentConfidence: 0.89,
-            polarityScore: sentiment === 'Positive' ? 0.8 : sentiment === 'Negative' ? -0.65 : 0.0,
-            pageViews: (comm.likes || 1) + 2,
-            clicks: (comm.likes || 1) * 3 + 2,
-            sessionDurationSec: (comm.likes || 1) * 45 + 30,
-            bounced: false,
-            converted,
-            cartValue: converted ? 149.0 : 0,
-            trafficSource: 'Social Media' as TrafficSourceType,
-            pagePath: `/threads/post-${comm.postId || idx}`,
-            customerSegment: (converted ? 'High-Value Loyalists' : 'New Prospects') as CustomerSegmentType,
-            coOccurringInterests: ['Discussion Forum', 'Telemetry'],
-            status: 'clean'
-          } as DataRecord;
-        });
-      } else if (Array.isArray(data) && data.length > 0) {
-        // Generic JSON array
-        mined = data.map((d: any, idx: number) => ({
-          id: d.id ? String(d.id) : `MINE-GEN-${idx}`,
-          customerId: d.customerId || `CUST-GEN-${1000 + idx}`,
-          customerName: d.customerName || d.name || `User ${idx}`,
-          source: (d.source || 'Product Review') as DataSourceType,
-          category: (d.category ? mapCategory(d.category) : 'Smart Electronics') as ProductCategoryType,
-          product: d.product || d.title || 'Mined Product Item',
-          text: d.text || d.description || d.comment || 'Web telemetry feedback.',
-          cleanText: (d.text || d.description || d.comment || '').toLowerCase().trim(),
-          timestamp: d.timestamp || new Date().toISOString(),
-          rating: Number(d.rating) || 4,
-          sentiment: (d.sentiment || (Number(d.rating) >= 4 ? 'Positive' : Number(d.rating) <= 2 ? 'Negative' : 'Neutral')) as SentimentType,
-          sentimentConfidence: 0.9,
-          polarityScore: Number(d.rating) >= 4 ? 0.8 : -0.6,
-          pageViews: Number(d.pageViews) || 4,
-          clicks: Number(d.clicks) || 12,
-          sessionDurationSec: Number(d.sessionDurationSec) || 180,
-          bounced: Boolean(d.bounced),
-          converted: Boolean(d.converted || Number(d.rating) >= 4),
-          cartValue: Number(d.cartValue || d.price) || (Number(d.rating) >= 4 ? 120 : 0),
-          trafficSource: (d.trafficSource || 'Organic Search') as TrafficSourceType,
-          pagePath: d.pagePath || '/catalog/item',
-          customerSegment: (d.customerSegment || 'High-Value Loyalists') as CustomerSegmentType,
-          coOccurringInterests: Array.isArray(d.coOccurringInterests) ? d.coOccurringInterests : ['General Product'],
-          status: 'clean'
-        }));
-      }
-
-      if (mined.length > 0) {
-        importDataset(mined, false);
-        setUrlStatus('success');
-        setFeedbackMsg({
-          type: 'success',
-          text: `Successfully mined ${mined.length} live records directly from ${url}! All charts, NLP models, and conversion funnels updated.`
-        });
-      } else {
-        throw new Error('No recognized product, review, or session records in response.');
-      }
     } catch (err: any) {
-      // Graceful fallback for any e-commerce or product links blocked by browser CORS
-      if (url.includes('amazon') || url.includes('flipkart') || url.includes('/dp/') || url.includes('/p/')) {
-        const latency = Math.round(performance.now() - startTime);
-        setUrlLatency(latency);
-        const { info, records: mined } = generateEcommerceMinedRecords(url);
-        importDataset(mined, false);
-        setUrlStatus('success');
-        setFeedbackMsg({
-          type: 'success',
-          text: `🛒 ${info.platform} Ingestion Active: Successfully harvested ${mined.length} customer reviews for "${info.productName}"!`
-        });
-        return;
-      }
-
       setUrlStatus('error');
       setFeedbackMsg({
         type: 'error',
-        text: `Live Web Mining Error: ${err.message || 'Failed to fetch or parse URL endpoint.'}`
+        text: `Live Web Mining Error: ${err?.message || 'Failed to fetch or extract data from this URL.'}`
       });
     }
   };
@@ -601,32 +406,80 @@ export const DataSources: React.FC = () => {
             {/* Quick-Mine Presets */}
             <div className="space-y-1.5 mb-3">
               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                1-Click Verified Web Mining Endpoints:
+                1-Click Real-Time Live Website Endpoints:
               </span>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    const u = 'https://www.amazon.in/Sony-WH-1000XM5-Wireless-Cancelling-Headphones/dp/B09XS7JWHH';
+                    const u = 'https://apps.apple.com/in/app/flipkart-online-shopping-app/id742044692';
                     setUrlInput(u);
                     handleMineUrl(u);
                   }}
                   className="px-2.5 py-1 text-[11px] rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 font-semibold hover:bg-amber-100 cursor-pointer transition-colors"
-                  title="Mines 30 live customer reviews & telemetry from Amazon India"
+                  title="Extracts 50 real verified 1-5 star customer reviews from Apple App Store for Flipkart"
                 >
-                  📦 Amazon India (Sony WH-1000XM5)
+                  📱 Flipkart App Reviews (Live)
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    const u = 'https://www.flipkart.com/apple-iphone-15-black-128-gb/p/itm6ac6485515ae4';
+                    const u = 'https://apps.apple.com/us/app/spotify-music-and-podcasts/id324684580';
                     setUrlInput(u);
                     handleMineUrl(u);
                   }}
-                  className="px-2.5 py-1 text-[11px] rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-300 dark:border-blue-700 text-blue-800 dark:text-blue-200 font-semibold hover:bg-blue-100 cursor-pointer transition-colors"
-                  title="Mines 30 live customer reviews & telemetry from Flipkart"
+                  className="px-2.5 py-1 text-[11px] rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 font-semibold hover:bg-emerald-100 cursor-pointer transition-colors"
+                  title="Extracts 50 real verified 1-5 star customer reviews from Apple App Store for Spotify"
                 >
-                  🛍️ Flipkart (Apple iPhone 15)
+                  🎵 Spotify App Reviews (Live)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = 'https://news.ycombinator.com/';
+                    setUrlInput(u);
+                    handleMineUrl(u);
+                  }}
+                  className="px-2.5 py-1 text-[11px] rounded-lg bg-orange-50 dark:bg-orange-950/60 border border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300 font-medium hover:bg-orange-100 cursor-pointer transition-colors"
+                  title="Extracts live Hacker News stories, engagement points, and community sentiment"
+                >
+                  📰 Hacker News Live
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = 'https://github.com/facebook/react';
+                    setUrlInput(u);
+                    handleMineUrl(u);
+                  }}
+                  className="px-2.5 py-1 text-[11px] rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-medium hover:bg-slate-200 cursor-pointer transition-colors"
+                  title="Extracts real user bug reports, feature discussions, and reactions from GitHub"
+                >
+                  💻 GitHub React Issues
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = 'https://feeds.bbci.co.uk/news/technology/rss.xml';
+                    setUrlInput(u);
+                    handleMineUrl(u);
+                  }}
+                  className="px-2.5 py-1 text-[11px] rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-medium hover:bg-rose-100 cursor-pointer transition-colors"
+                  title="Extracts live BBC Technology articles and news trends via RSS"
+                >
+                  📡 BBC Tech News RSS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = 'https://en.wikipedia.org/wiki/Business_intelligence';
+                    setUrlInput(u);
+                    handleMineUrl(u);
+                  }}
+                  className="px-2.5 py-1 text-[11px] rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-medium hover:bg-indigo-100 cursor-pointer transition-colors"
+                  title="Extracts live HTML article sections and NLP keywords from Wikipedia"
+                >
+                  📚 Wikipedia BI Article
                 </button>
                 <button
                   type="button"
@@ -638,31 +491,7 @@ export const DataSources: React.FC = () => {
                   className="px-2.5 py-1 text-[11px] rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-medium hover:bg-sky-100 cursor-pointer transition-colors"
                   title="Mines 100 live products and customer reviews with sentiment & ratings"
                 >
-                  🛒 DummyJSON Products
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const u = 'https://fakestoreapi.com/products';
-                    setUrlInput(u);
-                    handleMineUrl(u);
-                  }}
-                  className="px-2.5 py-1 text-[11px] rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-medium hover:bg-emerald-100 cursor-pointer transition-colors"
-                  title="Mines 20 retail items, ratings, and customer descriptions"
-                >
-                  🏷️ FakeStore E-Commerce
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const u = 'https://dummyjson.com/comments?limit=100';
-                    setUrlInput(u);
-                    handleMineUrl(u);
-                  }}
-                  className="px-2.5 py-1 text-[11px] rounded-lg bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 font-medium hover:bg-purple-100 cursor-pointer transition-colors"
-                  title="Mines 100 unfiltered customer discussion comments & sentiment"
-                >
-                  💬 Consumer Voice
+                  🛒 DummyJSON Store
                 </button>
               </div>
             </div>
@@ -674,7 +503,7 @@ export const DataSources: React.FC = () => {
                 type="url"
                 value={urlInput}
                 onChange={(e) => setUrlInput(e.target.value)}
-                placeholder="Paste real Amazon, Flipkart, or any REST API URL (e.g. https://www.amazon.in/dp/B09XS7JWHH)..."
+                placeholder="Paste any real link (App Store, Hacker News, GitHub, StackOverflow, RSS feed, Wikipedia, JSON API)..."
                 className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
             </div>
